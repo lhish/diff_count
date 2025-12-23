@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# 统计指定文件夹中所有 git 仓库的更改行数
+# 统计指定文件夹中所有 git 仓库当前分支的全部提交更改行数
 # 用法: ./diff_count.sh <目标文件夹路径>
 
 if [ -z "$1" ]; then
@@ -18,82 +18,81 @@ fi
 
 total_additions=0
 total_deletions=0
+total_commits=0
 repo_count=0
 
 # 查找所有 git 仓库
-find "$TARGET_DIR" -type d -name ".git" 2>/dev/null | while read git_dir; do
-    repo_dir=$(dirname "$git_dir")
-
-    # 进入仓库目录
-    cd "$repo_dir" || continue
-
-    # 获取 git diff 统计 (包括暂存和未暂存的更改)
-    stats=$(git diff --shortstat 2>/dev/null)
-    staged_stats=$(git diff --cached --shortstat 2>/dev/null)
-
-    # 解析未暂存更改
-    if [ -n "$stats" ]; then
-        additions=$(echo "$stats" | grep -oE '[0-9]+ insertion' | grep -oE '[0-9]+' || echo 0)
-        deletions=$(echo "$stats" | grep -oE '[0-9]+ deletion' | grep -oE '[0-9]+' || echo 0)
-        [ -z "$additions" ] && additions=0
-        [ -z "$deletions" ] && deletions=0
-
-        echo "仓库: $repo_dir"
-        echo "  未暂存 - 添加: +$additions, 删除: -$deletions"
-        total_additions=$((total_additions + additions))
-        total_deletions=$((total_deletions + deletions))
-    fi
-
-    # 解析暂存更改
-    if [ -n "$staged_stats" ]; then
-        staged_additions=$(echo "$staged_stats" | grep -oE '[0-9]+ insertion' | grep -oE '[0-9]+' || echo 0)
-        staged_deletions=$(echo "$staged_stats" | grep -oE '[0-9]+ deletion' | grep -oE '[0-9]+' || echo 0)
-        [ -z "$staged_additions" ] && staged_additions=0
-        [ -z "$staged_deletions" ] && staged_deletions=0
-
-        echo "  已暂存 - 添加: +$staged_additions, 删除: -$staged_deletions"
-        total_additions=$((total_additions + staged_additions))
-        total_deletions=$((total_deletions + staged_deletions))
-    fi
-
-    if [ -n "$stats" ] || [ -n "$staged_stats" ]; then
-        repo_count=$((repo_count + 1))
-        echo ""
-    fi
-done
-
-# 由于使用了管道，变量在子shell中，需要重新计算
-total_additions=0
-total_deletions=0
-repo_count=0
-
 for git_dir in $(find "$TARGET_DIR" -type d -name ".git" 2>/dev/null); do
     repo_dir=$(dirname "$git_dir")
     cd "$repo_dir" || continue
 
-    # 合并统计
-    all_stats=$(git diff --shortstat HEAD 2>/dev/null || git diff --shortstat 2>/dev/null)
-
-    if [ -n "$all_stats" ]; then
-        additions=$(echo "$all_stats" | grep -oE '[0-9]+ insertion' | grep -oE '[0-9]+')
-        deletions=$(echo "$all_stats" | grep -oE '[0-9]+ deletion' | grep -oE '[0-9]+')
-        [ -z "$additions" ] && additions=0
-        [ -z "$deletions" ] && deletions=0
-
-        total_additions=$((total_additions + additions))
-        total_deletions=$((total_deletions + deletions))
-        repo_count=$((repo_count + 1))
-
-        echo "仓库: $repo_dir"
-        echo "  添加: +$additions 行"
-        echo "  删除: -$deletions 行"
-        echo ""
+    # 获取当前分支名
+    branch=$(git branch --show-current 2>/dev/null)
+    if [ -z "$branch" ]; then
+        branch="HEAD"
     fi
+
+    # 获取当前分支的提交数量
+    commit_count=$(git rev-list --count HEAD 2>/dev/null)
+    if [ -z "$commit_count" ] || [ "$commit_count" -eq 0 ]; then
+        continue
+    fi
+
+    echo "========================================"
+    echo "仓库: $repo_dir"
+    echo "分支: $branch"
+    echo "提交数: $commit_count"
+    echo "----------------------------------------"
+
+    repo_additions=0
+    repo_deletions=0
+
+    # 遍历当前分支的每一个提交，统计更改
+    git log --pretty=format:"%H" | while read commit_hash; do
+        # 获取该提交的统计信息
+        stats=$(git show --stat --format="" "$commit_hash" 2>/dev/null | tail -1)
+
+        if [ -n "$stats" ]; then
+            additions=$(echo "$stats" | grep -oE '[0-9]+ insertion' | grep -oE '[0-9]+')
+            deletions=$(echo "$stats" | grep -oE '[0-9]+ deletion' | grep -oE '[0-9]+')
+            [ -z "$additions" ] && additions=0
+            [ -z "$deletions" ] && deletions=0
+
+            echo "$additions $deletions"
+        fi
+    done | awk '{add+=$1; del+=$2} END {print add, del}' | read repo_additions repo_deletions
+
+    # 使用 git log --numstat 更高效地统计
+    stats=$(git log --numstat --format="" 2>/dev/null | awk '
+        NF==3 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+            add += $1
+            del += $2
+        }
+        END {
+            print add, del
+        }
+    ')
+
+    repo_additions=$(echo "$stats" | awk '{print $1}')
+    repo_deletions=$(echo "$stats" | awk '{print $2}')
+
+    [ -z "$repo_additions" ] && repo_additions=0
+    [ -z "$repo_deletions" ] && repo_deletions=0
+
+    echo "添加行数: +$repo_additions"
+    echo "删除行数: -$repo_deletions"
+    echo ""
+
+    total_additions=$((total_additions + repo_additions))
+    total_deletions=$((total_deletions + repo_deletions))
+    total_commits=$((total_commits + commit_count))
+    repo_count=$((repo_count + 1))
 done
 
 echo "========================================"
 echo "总计统计:"
 echo "  扫描仓库数: $repo_count"
+echo "  总提交数:   $total_commits"
 echo "  总添加行数: +$total_additions"
 echo "  总删除行数: -$total_deletions"
 echo "  净更改行数: $((total_additions - total_deletions))"
