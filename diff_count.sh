@@ -1,15 +1,28 @@
 #!/bin/bash
 
-# 统计指定文件夹中所有 git 仓库当前分支的全部提交更改行数
-# 用法: ./diff_count.sh <目标文件夹路径>
+# 统计指定文件夹中所有 git 仓库当前分支的提交更改行数
+# 用法: ./diff_count.sh <目标文件夹路径> [起始提交]
+#
+# 起始提交可以是:
+#   - commit hash (完整或简写)
+#   - 分支名
+#   - 标签名
+#   - HEAD~N (从HEAD往前N个提交)
+#   - 不指定则统计所有提交
 
 if [ -z "$1" ]; then
-    echo "用法: $0 <目标文件夹路径>"
-    echo "示例: $0 /path/to/folder"
+    echo "用法: $0 <目标文件夹路径> [起始提交]"
+    echo ""
+    echo "示例:"
+    echo "  $0 /path/to/folder              # 统计所有提交"
+    echo "  $0 /path/to/folder abc123       # 从 abc123 提交开始统计"
+    echo "  $0 /path/to/folder HEAD~10      # 统计最近 10 个提交"
+    echo "  $0 /path/to/folder v1.0.0       # 从 v1.0.0 标签开始统计"
     exit 1
 fi
 
 TARGET_DIR="$1"
+START_COMMIT="$2"
 
 if [ ! -d "$TARGET_DIR" ]; then
     echo "错误: 目录 '$TARGET_DIR' 不存在"
@@ -32,46 +45,61 @@ for git_dir in $(find "$TARGET_DIR" -type d -name ".git" 2>/dev/null); do
         branch="HEAD"
     fi
 
-    # 获取当前分支的提交数量
-    commit_count=$(git rev-list --count HEAD 2>/dev/null)
+    # 构建 git log 的范围参数
+    if [ -n "$START_COMMIT" ]; then
+        # 验证起始提交是否有效
+        if ! git rev-parse "$START_COMMIT" >/dev/null 2>&1; then
+            echo "警告: 仓库 $repo_dir 中找不到提交 '$START_COMMIT'，跳过"
+            continue
+        fi
+        log_range="${START_COMMIT}..HEAD"
+        commit_count=$(git rev-list --count "$log_range" 2>/dev/null)
+        range_desc="从 $START_COMMIT 到 HEAD"
+    else
+        log_range=""
+        commit_count=$(git rev-list --count HEAD 2>/dev/null)
+        range_desc="所有提交"
+    fi
+
     if [ -z "$commit_count" ] || [ "$commit_count" -eq 0 ]; then
+        if [ -n "$START_COMMIT" ]; then
+            echo "警告: 仓库 $repo_dir 范围内没有提交，跳过"
+        fi
         continue
     fi
 
     echo "========================================"
     echo "仓库: $repo_dir"
     echo "分支: $branch"
+    echo "范围: $range_desc"
     echo "提交数: $commit_count"
     echo "----------------------------------------"
 
     repo_additions=0
     repo_deletions=0
 
-    # 遍历当前分支的每一个提交，统计更改
-    git log --pretty=format:"%H" | while read commit_hash; do
-        # 获取该提交的统计信息
-        stats=$(git show --stat --format="" "$commit_hash" 2>/dev/null | tail -1)
-
-        if [ -n "$stats" ]; then
-            additions=$(echo "$stats" | grep -oE '[0-9]+ insertion' | grep -oE '[0-9]+')
-            deletions=$(echo "$stats" | grep -oE '[0-9]+ deletion' | grep -oE '[0-9]+')
-            [ -z "$additions" ] && additions=0
-            [ -z "$deletions" ] && deletions=0
-
-            echo "$additions $deletions"
-        fi
-    done | awk '{add+=$1; del+=$2} END {print add, del}' | read repo_additions repo_deletions
-
-    # 使用 git log --numstat 更高效地统计
-    stats=$(git log --numstat --format="" 2>/dev/null | awk '
-        NF==3 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
-            add += $1
-            del += $2
-        }
-        END {
-            print add, del
-        }
-    ')
+    # 使用 git log --numstat 高效统计
+    if [ -n "$log_range" ]; then
+        stats=$(git log --numstat --format="" "$log_range" 2>/dev/null | awk '
+            NF==3 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+                add += $1
+                del += $2
+            }
+            END {
+                print add, del
+            }
+        ')
+    else
+        stats=$(git log --numstat --format="" 2>/dev/null | awk '
+            NF==3 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+                add += $1
+                del += $2
+            }
+            END {
+                print add, del
+            }
+        ')
+    fi
 
     repo_additions=$(echo "$stats" | awk '{print $1}')
     repo_deletions=$(echo "$stats" | awk '{print $2}')
